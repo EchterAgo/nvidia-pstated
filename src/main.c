@@ -893,6 +893,11 @@ static int run(int argc, char * argv[]) {
 #endif
 
 int main(int argc, char * argv[]) {
+  // Use line buffering for stdout instead of full buffering (the default when stdout is not a TTY,
+  // e.g. when running under systemd). Without this, log output is only flushed once the internal
+  // buffer fills up or the process exits, making journalctl output appear delayed.
+  setvbuf(stdout, NULL, _IOLBF, 0);
+
   // If on Windows
   #ifdef _WIN32
     // Iterate through command-line arguments
