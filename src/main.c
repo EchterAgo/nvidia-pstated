@@ -73,6 +73,9 @@ static bool nvmlInitialized = false;
 static NvPhysicalGpuHandle nvapiDevices[NVAPI_MAX_PHYSICAL_GPUS];
 static nvmlDevice_t nvmlDevices[NVAPI_MAX_PHYSICAL_GPUS];
 
+// Variable to store the PCI bus id (domain:bus:device.function) of each GPU
+static char gpuPciBusIds[NVAPI_MAX_PHYSICAL_GPUS][NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
+
 // Variable to store the number of GPU devices
 static unsigned int deviceCount;
 
@@ -173,6 +176,8 @@ static int run(int argc, char * argv[]) {
   char * keepaliveFanScript = NULL;
   unsigned long ids[NVAPI_MAX_PHYSICAL_GPUS] = { 0 };
   size_t idsCount = 0;
+  PciAddress pciIds[NVAPI_MAX_PHYSICAL_GPUS];
+  size_t pciIdsCount = 0;
   unsigned long iterationsBeforeIdle = ITERATIONS_BEFORE_IDLE;
   unsigned long iterationsBeforeKeepalive = ITERATIONS_BEFORE_KEEPALIVE;
   unsigned long iterationsBeforeSwitch = ITERATIONS_BEFORE_SWITCH;
@@ -190,6 +195,12 @@ static int run(int argc, char * argv[]) {
       if ((IS_OPTION("-i") || IS_OPTION("--ids")) && HAS_NEXT_ARG) {
         // Parse the integer array option and store it in ids
         ASSERT_TRUE(parse_ulong_array(argv[++i], ",", NVAPI_MAX_PHYSICAL_GPUS, ids, &idsCount), usage);
+      }
+
+      // Check if the option is "-p" or "--pci-ids" and if there is a next argument
+      if ((IS_OPTION("-p") || IS_OPTION("--pci-ids")) && HAS_NEXT_ARG) {
+        // Parse the PCI address array option and store it in pciIds
+        ASSERT_TRUE(parse_pci_address_array(argv[++i], ",", NVAPI_MAX_PHYSICAL_GPUS, pciIds, &pciIdsCount), usage);
       }
 
       // Check if the option is "-h" or "--help"
@@ -287,6 +298,7 @@ static int run(int argc, char * argv[]) {
       printf("  -ibk, --iterations-before-keepalive <value> Set the number of iterations to wait before executing keepalive script again (default: %u)\n", ITERATIONS_BEFORE_KEEPALIVE);
       printf("  -ibs, --iterations-before-switch <value>    Set the number of iterations to wait before switching states (default: %u)\n", ITERATIONS_BEFORE_SWITCH);
       printf("  -kfs, --keepalive-fan-script <value>        Script to run periodically, with the intended state of the fan (default: none)\n");
+      printf("  -p, --pci-ids <value><,value...>            Set the GPU(s) to control by PCI id, e.g. 0000:01:00.0 or 01:00.0 (default: none)\n");
       printf("  -psh, --performance-state-high <value>      Set the high performance state for the GPU (default: %u)\n", PERFORMANCE_STATE_HIGH);
       printf("  -psl, --performance-state-low <value>       Set the low performance state for the GPU (default: %u)\n", PERFORMANCE_STATE_LOW);
 
@@ -361,6 +373,10 @@ static int run(int argc, char * argv[]) {
       // Store bus id in nvmlIdentifiers array
       nvmlIdentifiers[i] = nvmlPciInfo.bus;
 
+      // Store the full PCI bus id string for later use in device selection
+      strncpy(gpuPciBusIds[i], nvmlPciInfo.busId, sizeof(gpuPciBusIds[i]) - 1);
+      gpuPciBusIds[i][sizeof(gpuPciBusIds[i]) - 1] = '\0';
+
       // Variable to hold bus id
       NvU32 nvapiBusId;
 
@@ -421,6 +437,37 @@ static int run(int argc, char * argv[]) {
       printf(" (%zu)\n", idsCount);
     }
 
+    // Print pciIds
+    {
+      // Print the initial text
+      printf("pciIds = ");
+
+      // Loop through each element in the array
+      for (size_t i = 0; i < pciIdsCount; i++) {
+        // Print the current element, including the domain if it was specified
+        if (pciIds[i].hasDomain) {
+          printf("%04x:%02x:%02x.%x", pciIds[i].domain, pciIds[i].bus, pciIds[i].device, pciIds[i].function);
+        } else {
+          printf("%02x:%02x.%x", pciIds[i].bus, pciIds[i].device, pciIds[i].function);
+        }
+
+        // If this is not the last element
+        if (i + 1 < pciIdsCount) {
+          // Print a comma
+          printf(",");
+        }
+      }
+
+      // If array is empty
+      if (pciIdsCount == 0) {
+        // Print "N/A"
+        printf("N/A");
+      }
+
+      // Print the count of elements in the array and newline character
+      printf(" (%zu)\n", pciIdsCount);
+    }
+
     // Print remaining variables
     printf("disableFanScript = %s\n", disableFanScript ? disableFanScript : "N/A");
     printf("enableFanScript = %s\n", enableFanScript ? enableFanScript : "N/A");
@@ -434,8 +481,8 @@ static int run(int argc, char * argv[]) {
     printf("temperatureThreshold = %lu\n", temperatureThreshold);
     printf("utilizationThreshold = %lu\n", utilizationThreshold);
 
-    // Check if there are specific GPU ids to process
-    if (idsCount != 0) {
+    // Check if there are specific GPUs to select, either by index or by PCI id
+    if (idsCount != 0 || pciIdsCount != 0) {
       // Iterate over each provided id
       for (size_t i = 0; i < idsCount; i++) {
         // Get the current id
@@ -455,6 +502,43 @@ static int run(int argc, char * argv[]) {
 
         // Mark the GPU as managed
         state->managed = true;
+      }
+
+      // Iterate over each provided PCI id
+      for (size_t i = 0; i < pciIdsCount; i++) {
+        // Flag to track whether the PCI id matched any device
+        bool matched = false;
+
+        // Iterate through each GPU to find a matching PCI address
+        for (unsigned int j = 0; j < deviceCount; j++) {
+          // Variable to hold the parsed PCI address of the device
+          PciAddress deviceAddress;
+
+          // Parse the device's PCI bus id string
+          if (!parse_pci_address(gpuPciBusIds[j], &deviceAddress)) {
+            // Skip to the next device if parsing failed
+            continue;
+          }
+
+          // Check if the device's PCI address matches the requested one
+          if (pci_address_matches(&deviceAddress, &pciIds[i])) {
+            // Mark the GPU as managed
+            gpuStates[j].managed = true;
+
+            // Mark the PCI id as matched
+            matched = true;
+          }
+        }
+
+        // If no device matched the requested PCI id
+        if (!matched) {
+          // Print error message for the unmatched PCI id, including the domain if it was specified
+          if (pciIds[i].hasDomain) {
+            printf("Invalid GPU PCI id: %04x:%02x:%02x.%x\n", pciIds[i].domain, pciIds[i].bus, pciIds[i].device, pciIds[i].function);
+          } else {
+            printf("Invalid GPU PCI id: %02x:%02x.%x\n", pciIds[i].bus, pciIds[i].device, pciIds[i].function);
+          }
+        }
       }
     } else {
       // Iterate through each GPU
@@ -484,12 +568,13 @@ static int run(int argc, char * argv[]) {
         NVML_CALL(nvmlDeviceGetName(nvmlDevices[i], gpuName, sizeof(gpuName)), errored);
 
         // Print the managed GPU details
-        printf("%u. %s (GPU id = %u)\n", managedGPUs, gpuName, i);
+        printf("%u. %s (GPU id = %u, PCI id = %s)\n", managedGPUs, gpuName, i, gpuPciBusIds[i]);
 
         // Increment the managed GPU counter
         managedGPUs++;
       }
     }
+
 
     // If no GPUs are managed, report an error
     if (managedGPUs == 0) {

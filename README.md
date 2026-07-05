@@ -142,6 +142,20 @@ Suppose you have 8 GPUs and you want to manage only the first 4 (as in `nvidia-s
 ./nvidia-pstated -i 0,1,2,3
 ```
 
+Note that GPU indices (as reported by `nvidia-smi`) are not guaranteed to be stable across reboots or driver/kernel updates. For a more robust selection, use the `-p`/`--pci-ids` option to select GPUs by their PCI bus id instead. You can find a GPU's PCI id with `nvidia-smi --query-gpu=pci.bus_id --format=csv` or `lspci`.
+
+```sh
+./nvidia-pstated -p 0000:01:00.0,0000:02:00.0
+```
+
+The domain can be omitted if it is `0000`:
+
+```sh
+./nvidia-pstated -p 01:00.0,02:00.0
+```
+
+`-i`/`--ids` and `-p`/`--pci-ids` can be combined; the resulting set of managed GPUs is the union of both.
+
 ### systemd service
 
 Install `nvidia-pstated` in `/usr/local/bin`. Then save the following as `/etc/systemd/system/nvidia-pstated.service`.
