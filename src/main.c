@@ -703,6 +703,13 @@ static int run(int argc, char * argv[]) {
         // Get the current state of the GPU
         gpuState * state = &gpuStates[i];
 
+        // Check if GPU is unmanaged
+        if (!state->managed) {
+          // Skip querying/touching unmanaged GPUs entirely, so we don't keep
+          // a usage reference on devices that may be passed through to VMs
+          continue;
+        }
+
         // Retrieve the current temperature of the GPU
         NVML_CALL(nvmlDeviceGetTemperature(nvmlDevices[i], NVML_TEMPERATURE_GPU, &temperature), errored);
 
